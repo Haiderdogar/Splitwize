@@ -590,6 +590,82 @@ class LocalDatabase {
     ];
   }
 
+  /// Replaces the queued create of [billId] with [bill], so an edit made
+  /// before the first sync goes out as part of the create. Returns false when
+  /// no create is queued (the bill already reached the server).
+  Future<bool> replaceQueuedBillCreate(
+      String billId, Map<String, dynamic> bill) async {
+    final rows =
+        await _db.query('outbox', where: 'type = ?', whereArgs: ['bill.create']);
+    for (final row in rows) {
+      final payload = jsonDecode(row['payload'] as String);
+      if (payload is! Map) continue;
+      final queued = payload['bill'];
+      if (queued is! Map || queued['id'] != billId) continue;
+      await _db.update(
+        'outbox',
+        {
+          'payload': jsonEncode(
+              jsonify({'bill': Map<String, dynamic>.from(bill)..['id'] = billId})),
+        },
+        where: 'id = ?',
+        whereArgs: [row['id']],
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /// Drops every queued operation about [billId] (its create, settlements,
+  /// edits, reminders). Returns true when its create was among them, meaning
+  /// the bill never reached the server and nobody else has seen it.
+  Future<bool> discardQueuedBillOps(String billId) async {
+    final rows = await _db.query('outbox');
+    var neverSynced = false;
+    for (final row in rows) {
+      final payload = jsonDecode(row['payload'] as String);
+      if (payload is! Map) continue;
+      final type = row['type'] as String;
+      final isCreate = type == 'bill.create' &&
+          payload['bill'] is Map &&
+          (payload['bill'] as Map)['id'] == billId;
+      final isAbout = (type.startsWith('bill.') || type == 'notify') &&
+          payload['billId'] == billId;
+      if (!isCreate && !isAbout) continue;
+      await _db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
+      if (isCreate) neverSynced = true;
+    }
+    return neverSynced;
+  }
+
+  /// Whether an edit of [billId] (details or title) is still waiting to be
+  /// sent.
+  Future<bool> hasQueuedBillEdits(String billId) async {
+    final rows = await _db.query('outbox',
+        where: "type IN ('bill.update', 'bill.rename')");
+    for (final row in rows) {
+      final payload = jsonDecode(row['payload'] as String);
+      if (payload is Map && payload['billId'] == billId) return true;
+    }
+    return false;
+  }
+
+  /// Drops the queued edits of [billId] and the "expense updated" notices that
+  /// went with them. Settlements and every other operation stay queued — those
+  /// are real payments that still have to be sent.
+  Future<void> discardQueuedBillEdits(String billId) async {
+    final rows = await _db.query('outbox');
+    for (final row in rows) {
+      final payload = jsonDecode(row['payload'] as String);
+      if (payload is! Map || payload['billId'] != billId) continue;
+      final type = row['type'] as String;
+      final isEdit = type == 'bill.update';
+      final isEditNotice = type == 'notify' && payload['type'] == 'bill_updated';
+      if (!isEdit && !isEditNotice) continue;
+      await _db.delete('outbox', where: 'id = ?', whereArgs: [row['id']]);
+    }
+  }
+
   Future<void> removeOutbox(int id) async {
     await _db.delete('outbox', where: 'id = ?', whereArgs: [id]);
   }

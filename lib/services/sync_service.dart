@@ -7,6 +7,7 @@ import 'package:firebase_core/firebase_core.dart';
 import '../data/app_repository.dart';
 import '../models/models.dart';
 import '../services/firestore_service.dart';
+import '../utils/bill_edit_rules.dart';
 
 /// The current state of background sync, for a small status indicator.
 class SyncState {
@@ -276,7 +277,14 @@ class SyncService {
           await db.removeOutbox(id);
           // Bill/group creates flip their local rows to synced.
           if (type == 'bill.create') {
-            await db.markBillSynced((payload['bill'] as Map)['id'] as String);
+            await _finishBillCreate(
+                Map<String, dynamic>.from(payload['bill'] as Map));
+          } else if (type == 'bill.update' || type == 'bill.rename') {
+            // An edit that is still the newest local change is now on the
+            // server. (A later edit queues its own op and flips it again.)
+            if (!await db.hasQueuedBillEdits(payload['billId'] as String)) {
+              await db.markBillSynced(payload['billId'] as String);
+            }
           } else if (type == 'group.create') {
             await db.markGroupSynced((payload['group'] as Map)['id'] as String);
           }
@@ -334,6 +342,17 @@ class SyncService {
         );
       case 'bill.receiptRemoved':
         await remote.removeReceiptPhoto(p['billId'] as String);
+      case 'bill.delete':
+        await remote.deleteBill(p['billId'] as String);
+      case 'bill.rename':
+        await remote.renameBill(p['billId'] as String, p['title'] as String);
+      case 'bill.update':
+        final billId = p['billId'] as String;
+        final applied = await remote.updateBillDetails(
+          billId,
+          Map<String, dynamic>.from(p['fields'] as Map),
+        );
+        if (!applied) await _restoreBillFromServer(billId);
       case 'group.invite':
         await remote.inviteToGroup(
           p['groupId'] as String,
@@ -452,6 +471,49 @@ class SyncService {
         await File(localPath!).delete();
       } catch (_) {}
     }
+  }
+
+  /// A create has reached the server. If the expense was edited while it was
+  /// being sent, the server only has the version that left — queue the
+  /// difference as an update instead of calling the expense synced.
+  Future<void> _finishBillCreate(Map<String, dynamic> pushed) async {
+    final db = repository.db;
+    final billId = pushed['id'] as String;
+    try {
+      final live = await repository.billById(billId);
+      if (live != null &&
+          !sameBillDetails(Bill.fromMap(billId, pushed), live)) {
+        final map = live.toMap();
+        await db.enqueue('bill.update', {
+          'billId': billId,
+          'fields': {
+            for (final key in AppRepository.billEditFields) key: map[key],
+          },
+        });
+        return; // stays pending until that update lands
+      }
+    } catch (_) {
+      // Could not compare — fall through and treat the create as complete.
+    }
+    await db.markBillSynced(billId);
+  }
+
+  /// A queued edit was refused because someone recorded a payment on another
+  /// phone first. The payment wins: put the server's copy back so this phone
+  /// shows what everyone else sees, and drop the other edits queued for the
+  /// bill (with their notices) so nobody is told about a change that never
+  /// happened. Queued settlements stay: they are real payments.
+  Future<void> _restoreBillFromServer(String billId) async {
+    final db = repository.db;
+    await db.discardQueuedBillEdits(billId);
+    final server = await remote.fetchBill(billId);
+    if (_disposed) return;
+    if (server == null || server.deleted) {
+      await db.deleteBill(billId);
+    } else {
+      await db.upsertBill(billId, server.toMap(), syncState: 'synced');
+    }
+    repository.notifyChanged();
   }
 
   Future<void> _pushConnectionSend(Map<String, dynamic> p) async {

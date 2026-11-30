@@ -55,11 +55,64 @@ class RecordingRemote extends FirestoreService {
     writes.add(groupId);
   }
 
+  /// Runs while a bill create is on its way to the server.
+  Future<void> Function()? duringBillPush;
+
   @override
   Future<void> pushBill(Map<String, dynamic> map) async {
     if (failWrites) throw StateError('Network unavailable');
     bills.add(Map.of(map));
+    await duringBillPush?.call();
   }
+
+  final deletedBills = <String>[];
+  final billUpdates = <String, Map<String, dynamic>>{};
+  final renames = <String, String>{};
+  final settlements = <String>[];
+  final notices = <Map<String, String?>>[];
+  bool refuseBillUpdates = false;
+  Bill? serverBill;
+
+  @override
+  Future<void> deleteBill(String billId) async => deletedBills.add(billId);
+
+  @override
+  Future<bool> updateBillDetails(
+      String billId, Map<String, dynamic> fields) async {
+    if (refuseBillUpdates) return false;
+    billUpdates[billId] = Map.of(fields);
+    return true;
+  }
+
+  @override
+  Future<void> renameBill(String billId, String title) async =>
+      renames[billId] = title;
+
+  @override
+  Future<Bill?> fetchBill(String billId) async => serverBill;
+
+  @override
+  Future<void> setPaymentDebtSettled({
+    required String billId,
+    required String debtId,
+    required double settledAmount,
+  }) async =>
+      settlements.add('$billId/$debtId/$settledAmount');
+
+  @override
+  Future<void> sendNotification({
+    required String toUid,
+    required String title,
+    required String body,
+    required String type,
+    String? billId,
+    String? groupId,
+    String? fromUid,
+    String? fromName,
+    String? fromEmail,
+    String? groupName,
+  }) async =>
+      notices.add({'toUid': toUid, 'type': type, 'billId': billId});
 
   @override
   Future<String> uploadReceipt(String billId, File file) async {
@@ -363,5 +416,117 @@ void main() {
     expect(remote.uploads, isEmpty);
     expect(remote.bills.single['receiptImageUrl'], isNull);
     expect((await repo.billById(bill.id))!.receiptImageUrl, isNull);
+  });
+
+  group('editing and deleting an expense', () {
+    const me = AppUser(uid: 'sync-test', displayName: 'Me', email: 'me@x.com');
+
+    Future<String> syncedBill() async {
+      final id = await repo.createBill(
+        title: 'Dinner',
+        subtotal: 100,
+        tipPercent: 0,
+        creator: me,
+        groupId: 'g1',
+        groupName: 'Trip',
+        splitType: 'equal',
+        splits: const [
+          BillSplit(uid: 'sync-test', displayName: 'Me', amount: 50),
+          BillSplit(uid: 'f1', displayName: 'Friend', amount: 50),
+        ],
+        merchantPayments: const {'sync-test': 100},
+        currency: 'USD',
+      );
+      await sync.syncNow();
+      expect(remote.bills.single['id'], id);
+      expect(await db.billSyncState(id), 'synced');
+      return id;
+    }
+
+    Future<void> editTotal(String id, double total) => repo.updateBill(
+          billId: id,
+          title: 'Dinner',
+          subtotal: total,
+          splitType: 'equal',
+          splits: [
+            BillSplit(uid: 'sync-test', displayName: 'Me', amount: total / 2),
+            BillSplit(uid: 'f1', displayName: 'Friend', amount: total / 2),
+          ],
+          merchantPayments: {'sync-test': total},
+        );
+
+    test('an edit is sent as an update and the expense is synced again',
+        () async {
+      final id = await syncedBill();
+      await editTotal(id, 120);
+      expect(await db.billSyncState(id), 'pending');
+
+      await sync.syncNow();
+
+      expect(remote.billUpdates[id]!['total'], 120);
+      expect(remote.notices.single['toUid'], 'f1');
+      expect(remote.notices.single['type'], 'bill_updated');
+      expect(await db.billSyncState(id), 'synced');
+      expect(await db.outboxCount(), 0);
+    });
+
+    test('an edit made while the create was being sent still reaches the server',
+        () async {
+      remote.duringBillPush = () => repo.renameBill(
+            remote.bills.single['id'] as String,
+            'Renamed mid-flight',
+          );
+      final id = await syncedBill();
+      remote.duringBillPush = null;
+
+      // The server first got the original, then the edit was sent on top.
+      expect(remote.bills.single['title'], 'Dinner');
+      expect(remote.billUpdates[id]!['title'], 'Renamed mid-flight');
+      expect((await repo.billById(id))!.title, 'Renamed mid-flight');
+      expect(await db.billSyncState(id), 'synced');
+      expect(await db.outboxCount(), 0);
+    });
+
+    test('a rename and a delete reach the server in order', () async {
+      final id = await syncedBill();
+      await repo.renameBill(id, 'Kolachi dinner');
+      await sync.syncNow();
+      expect(remote.renames[id], 'Kolachi dinner');
+      expect(await db.billSyncState(id), 'synced');
+
+      await repo.deleteBill(id);
+      await sync.syncNow();
+      expect(remote.deletedBills, [id]);
+      expect(remote.notices.last['type'], 'bill_deleted');
+      expect(await repo.billById(id), isNull);
+      expect(await db.outboxCount(), 0);
+    });
+
+    test(
+        'an edit refused because a payment landed first is undone, '
+        'its notices dropped and the payment kept', () async {
+      final id = await syncedBill();
+      await editTotal(id, 120);
+      await repo.setPaymentDebtSettled(
+          billId: id, debtId: 'f1|sync-test', settledAmount: 10);
+      // Meanwhile a friend recorded a payment on another phone.
+      remote.refuseBillUpdates = true;
+      remote.serverBill = (await repo.billById(id))!.copyWith(
+        title: 'Dinner (server copy)',
+        total: 100,
+      );
+
+      await sync.syncNow();
+
+      final stored = (await repo.billById(id))!;
+      expect(stored.title, 'Dinner (server copy)');
+      expect(stored.total, 100);
+      expect(remote.billUpdates, isEmpty);
+      expect(remote.notices, isEmpty);
+      // The payment recorded on this phone is still sent.
+      expect(remote.settlements, ['$id/f1|sync-test/10.0']);
+      expect(await db.billSyncState(id), 'synced');
+      expect(await db.outboxCount(), 0);
+    });
   });
 }

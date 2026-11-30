@@ -5,6 +5,8 @@
  *   creator gets a push notification AND an in-app inbox entry.
  * notifyBillPaid: when a participant's share flips to paid, the bill creator
  *   gets a push notification AND an inbox entry.
+ * notifyBillChange: when the creator edits or deletes an expense, the app
+ *   writes an inbox entry for each participant; this sends the matching push.
  *
  * Deploy with:
  *   cd functions && npm install && cd ..
@@ -194,6 +196,48 @@ exports.notifyPaymentReminder = onDocumentCreated(
   }
 );
 
+// The creator's phone writes "expense updated / deleted" inbox entries (they
+// are sent from the same queue as every other change, so they arrive in order
+// with it). This only turns each one into a push.
+const BILL_CHANGE_TYPES = new Set(['bill_updated', 'bill_deleted']);
+
+exports.notifyBillChange = onDocumentCreated(
+  'notifications/{notificationId}',
+  async (event) => {
+    const note = event.data && event.data.data();
+    if (!note || !BILL_CHANGE_TYPES.has(note.type) || !note.toUid) return;
+    const billId = note.billId;
+    if (typeof billId !== 'string' || !billId || billId.length > 128) return;
+    const db = admin.firestore();
+    // Inbox entries can be written by any signed-in user, so only push one
+    // that describes a real change: made by the creator, about a bill the
+    // recipient is part of, and matching what the bill looks like now.
+    const billSnap = await db.collection('bills').doc(billId).get();
+    if (!billSnap.exists) return;
+    const bill = billSnap.data();
+    if (bill.createdBy !== note.fromUid) return;
+    if (!(bill.participantIds || []).includes(note.toUid)) return;
+    if (note.type === 'bill_updated' && bill.deleted) return;
+    if (note.type === 'bill_deleted' && !bill.deleted) return;
+    const snap = await db.collection('users').doc(note.toUid).get();
+    if (!snap.exists) return;
+    const tokens = [...new Set(snap.get('fcmTokens') || [])];
+    if (!tokens.length) return;
+    const notification = {
+      title: pushPreview(note.title || 'Expense changed', 160),
+      body: pushPreview(note.body, 1024),
+    };
+    const data = { type: note.type, billId };
+    for (let start = 0; start < tokens.length; start += 500) {
+      const batch = tokens.slice(start, start + 500);
+      const res = await admin.messaging().sendEachForMulticast({
+        tokens: batch, notification, data,
+      });
+      await pruneBadTokens(db, note.toUid, batch, res.responses);
+    }
+  }
+);
+
 async function pruneBadTokens(db, uid, tokens, responses) {
   const bad = [];
   responses.forEach((resp, i) => {
@@ -296,6 +340,9 @@ exports.notifyBillPaid = onDocumentUpdated(
     const before = event.data && event.data.before.data();
     const after = event.data && event.data.after.data();
     if (!before || !after) return;
+    // A deleted expense keeps its document as a tombstone; nobody is told
+    // about settlements on it.
+    if (after.deleted) return;
 
     const billId = event.params.billId;
     const beforeSplits = before.splits || [];

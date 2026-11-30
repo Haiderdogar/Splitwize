@@ -9,6 +9,7 @@ import '../providers/core_providers.dart';
 import '../providers/data_providers.dart';
 import '../theme.dart';
 import '../utils/current_user_identity.dart';
+import '../widgets/bill_manage_action.dart';
 import '../widgets/bill_reminder_action.dart';
 import '../widgets/money_text.dart';
 import '../widgets/split_bar.dart';
@@ -28,7 +29,10 @@ class BillDetailScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text('Bill details',
             maxLines: 1, overflow: TextOverflow.ellipsis),
-        actions: [BillReminderAction(billId: billId)],
+        actions: [
+          BillReminderAction(billId: billId),
+          BillManageAction(billId: billId),
+        ],
       ),
       // Only this subtree reacts to the bill stream.
       body: Consumer(
@@ -49,7 +53,8 @@ class BillDetailScreen extends StatelessWidget {
             ),
             data: (bill) {
               if (bill == null) {
-                return const Center(child: Text('Bill not found.'));
+                // Deleted by its creator (or not on this phone yet).
+                return const _ExpenseGone();
               }
               return _BillBody(
                 bill: bill,
@@ -76,6 +81,42 @@ class BillDetailScreen extends StatelessWidget {
             },
           );
         },
+      ),
+    );
+  }
+}
+
+/// Shown when the expense is gone, e.g. after opening a notification about one
+/// its creator has since deleted.
+class _ExpenseGone extends StatelessWidget {
+  const _ExpenseGone();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.delete_outline_rounded,
+                size: 48, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(height: 12),
+            Text(
+              'This expense was deleted',
+              style: theme.textTheme.titleMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'It is no longer part of anyone\'s balance.',
+              style: theme.textTheme.bodyMedium
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
       ),
     );
   }

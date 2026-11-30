@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import '../models/models.dart';
+import '../utils/bill_edit_rules.dart';
 import '../utils/payment_reminder.dart';
 
 /// Remote data source for the app — used ONLY by [SyncService] (and
@@ -395,6 +396,71 @@ class FirestoreService {
       // The object may not exist (the upload never landed) — the
       // document is already consistent, so this stays best-effort.
     }
+  }
+
+  /// Marks a bill deleted for everyone (creator only).
+  ///
+  /// The document is kept with `deleted: true` and a fresh `updatedAt`
+  /// instead of being removed: phones only pull what changed since their last
+  /// sync, so a removed document would never reach them and the expense would
+  /// stay on their screen for good. Existence-guarded, like
+  /// [removeReceiptPhoto], so a bill that never landed remotely is a
+  /// successful no-op.
+  Future<void> deleteBill(String billId) async {
+    final ref = _db.collection('bills').doc(billId);
+    final snap = await ref.get();
+    if (!snap.exists) return;
+    await ref.update({
+      'deleted': true,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    try {
+      await FirebaseStorage.instance.ref('receipts/$billId.jpg').delete();
+    } catch (_) {
+      // No photo was ever uploaded — nothing to clean up.
+    }
+  }
+
+  /// Applies an edit of a bill's amounts and split (creator only).
+  ///
+  /// Runs as a transaction so it cannot race a payment recorded on another
+  /// phone: if the server copy already has a recorded payment the edit is
+  /// refused and this returns false, leaving the document untouched. A bill
+  /// that is gone or already deleted counts as applied, so the outbox never
+  /// wedges on it.
+  Future<bool> updateBillDetails(
+    String billId,
+    Map<String, dynamic> fields,
+  ) async {
+    final ref = _db.collection('bills').doc(billId);
+    return _db.runTransaction<bool>((tx) async {
+      final snap = await tx.get(ref);
+      if (!snap.exists) return true;
+      if (snap.data()?['deleted'] == true) return true;
+      if (billHasRecordedPayments(Bill.fromDoc(snap))) return false;
+      tx.update(ref, {
+        ...fields,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+  }
+
+  /// Renames a bill (creator only). Existence-guarded.
+  Future<void> renameBill(String billId, String title) async {
+    final ref = _db.collection('bills').doc(billId);
+    final snap = await ref.get();
+    if (!snap.exists) return;
+    await ref.update({
+      'title': title,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  /// One bill as the server has it, or null if it is gone.
+  Future<Bill?> fetchBill(String billId) async {
+    final snap = await _db.collection('bills').doc(billId).get();
+    return snap.exists ? Bill.fromDoc(snap) : null;
   }
 
   /// Bills I participate in, changed since [since].

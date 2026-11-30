@@ -28,6 +28,10 @@ class NotificationsScreen extends StatelessWidget {
         return Icons.receipt_long;
       case 'bill_paid':
         return Icons.payments_outlined;
+      case 'bill_updated':
+        return Icons.edit_note_outlined;
+      case 'bill_deleted':
+        return Icons.delete_outline;
       case 'friend_request':
         return Icons.person_add_alt;
       case 'group_invite':

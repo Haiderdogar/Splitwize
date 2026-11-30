@@ -16,23 +16,40 @@ import '../widgets/split_bar.dart';
 import '../widgets/state_widgets.dart';
 import 'bills_tab.dart' show currencySymbol, formatMoney;
 
-/// Add a group expense with selected members and equal/percentage/custom shares.
+/// Add a group expense with selected members and equal/percentage/custom shares,
+/// or — given [editBill] — change one that has no payments recorded yet.
 ///
 /// State lives in [CreateBillForm]; only the widgets that display changing
 /// state are wrapped in [Consumer] — fields just call the notifier.
 class CreateBillScreen extends ConsumerStatefulWidget {
-  const CreateBillScreen({super.key, this.initialGroupId});
+  const CreateBillScreen({super.key, this.initialGroupId, this.editBill});
   final String? initialGroupId;
+
+  /// The expense to edit. The form is filled from it; its group and the people
+  /// already in it cannot change.
+  final Bill? editBill;
 
   @override
   ConsumerState<CreateBillScreen> createState() => _CreateBillScreenState();
 }
 
 class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
+  // Providers cannot be changed while the first frame builds, so an edited
+  // expense is loaded right after it. The fields read their starting text
+  // from the form, so they are only built once it is there.
+  late bool _loaded = widget.editBill == null;
+
   @override
   void initState() {
     super.initState();
-    if (widget.initialGroupId != null) {
+    final editBill = widget.editBill;
+    if (editBill != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ref.read(createBillFormProvider.notifier).loadFromBill(editBill);
+        setState(() => _loaded = true);
+      });
+    } else if (widget.initialGroupId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           ref.read(createBillFormProvider.notifier)
@@ -44,54 +61,96 @@ class _CreateBillScreenState extends ConsumerState<CreateBillScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final editing = widget.editBill != null;
     return Scaffold(
-      appBar: AppBar(title: const Text('New expense')),
+      appBar: AppBar(title: Text(editing ? 'Edit expense' : 'New expense')),
       // Slivers so the (potentially long) member list below builds
       // lazily via SliverList.builder; the form sections ride in two
       // fixed box slivers around it.
-      body: const CustomScrollView(
-        slivers: [
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
-            sliver: SliverToBoxAdapter(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _TitleField(),
-                  SizedBox(height: 12),
-                  _SubtotalField(),
-                  SizedBox(height: 16),
-                  _GroupPicker(),
-                  SizedBox(height: 8),
-                ],
-              ),
+      body: !_loaded
+          ? const Center(child: CircularProgressIndicator())
+          : CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (editing) ...const [
+                          _EditNotice(),
+                          SizedBox(height: 16),
+                        ],
+                        const _TitleField(),
+                        const SizedBox(height: 12),
+                        const _SubtotalField(),
+                        const SizedBox(height: 16),
+                        const _GroupPicker(),
+                        const SizedBox(height: 8),
+                      ],
+                    ),
+                  ),
+                ),
+                const SliverPadding(
+                  padding: EdgeInsets.symmetric(horizontal: 16),
+                  sliver: _MembersSection(),
+                ),
+                const SliverPadding(
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _SplitAndSubmitSection(),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ),
-          SliverPadding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            sliver: _MembersSection(),
-          ),
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(16, 8, 16, 16),
-            sliver: SliverToBoxAdapter(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _SplitAndSubmitSection(),
-                ],
-              ),
+      // The primary action belongs to Scaffold, not the scroll content, so it
+      // stays on screen however long the participant list is.
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          child: SizedBox(height: 52, child: _CreateButton(editing: editing)),
+        ),
+      ),
+    );
+  }
+}
+
+/// What editing an expense does, shown above the form.
+class _EditNotice extends StatelessWidget {
+  const _EditNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline_rounded,
+              size: 20, color: scheme.onSecondaryContainer),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Everyone in this expense is told about your changes. You can '
+              'add people, but not remove them — to do that, delete the '
+              'expense and create it again.',
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: scheme.onSecondaryContainer),
             ),
           ),
         ],
-      ),
-      // The primary action belongs to Scaffold, not the scroll content, so it
-      // stays on screen however long the participant list is.
-      bottomNavigationBar: const SafeArea(
-        top: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 10, 16, 12),
-          child: SizedBox(height: 52, child: _CreateButton()),
-        ),
       ),
     );
   }
@@ -123,7 +182,9 @@ class _TitleField extends StatelessWidget {
   Widget build(BuildContext context) {
     // Writes only — never rebuilds on keystrokes.
     return Consumer(
-      builder: (context, ref, _) => TextField(
+      builder: (context, ref, _) => TextFormField(
+        // The starting text only matters when editing an existing expense.
+        initialValue: ref.read(createBillFormProvider).title,
         textCapitalization: TextCapitalization.sentences,
         decoration: const InputDecoration(
           labelText: 'Title',
@@ -146,7 +207,8 @@ class _SubtotalField extends StatelessWidget {
         // The amount is entered in the bill's currency (the group's
         // currency, or my default) — show its symbol in the field.
         final symbol = currencySymbol(ref.watch(billFormCurrencyProvider));
-        return TextField(
+        return TextFormField(
+          initialValue: ref.read(createBillFormProvider).subtotal,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           // Hero amount: the bill's total is the first thing the eye
           // lands on, big and centered, not one more small field.
@@ -179,6 +241,9 @@ class _GroupPicker extends ConsumerWidget {
     final groupsAsync = ref.watch(myGroupsProvider);
     final groupId =
         ref.watch(createBillFormProvider.select((s) => s.groupId));
+    // An expense stays in the group it was created in.
+    final editing =
+        ref.watch(createBillFormProvider.select((s) => s.isEditing));
     return groupsAsync.when(
       loading: () => DropdownButtonFormField<String>(
         isExpanded: true,
@@ -204,7 +269,11 @@ class _GroupPicker extends ConsumerWidget {
         decoration: InputDecoration(
           labelText: 'Group',
           hintText: 'Choose a group',
-          helperText: groups.isEmpty ? 'Create a group to split expenses.' : null,
+          helperText: editing
+              ? 'The group cannot be changed.'
+              : groups.isEmpty
+                  ? 'Create a group to split expenses.'
+                  : null,
           border: const OutlineInputBorder(),
         ),
         items: [
@@ -215,7 +284,7 @@ class _GroupPicker extends ConsumerWidget {
                 overflow: TextOverflow.ellipsis),
             ),
         ],
-        onChanged: groups.isEmpty
+        onChanged: groups.isEmpty || editing
             ? null
             : ref.read(createBillFormProvider.notifier).setGroup,
       ),
@@ -345,6 +414,9 @@ class _MemberRow extends StatelessWidget {
       builder: (context, ref, _) {
         final selected = ref.watch(createBillFormProvider
             .select((s) => s.selected.contains(member.uid)));
+        // Someone already in an expense being edited cannot be removed.
+        final locked = ref.watch(createBillFormProvider
+            .select((s) => s.lockedUids.contains(member.uid)));
         final splitType =
             ref.watch(createBillFormProvider.select((s) => s.splitType));
         final currencyCode = ref.watch(billFormCurrencyProvider);
@@ -364,7 +436,7 @@ class _MemberRow extends StatelessWidget {
                 Checkbox(
                   value: selected,
                   // The creator is always included.
-                  onChanged: isMe
+                  onChanged: isMe || locked
                       ? null
                       : (v) => notifier.toggleMember(member.uid, v ?? false),
                 ),
@@ -386,7 +458,9 @@ class _MemberRow extends StatelessWidget {
                 if (selected && splitType == 'percentage')
                   SizedBox(
                     width: 90,
-                    child: TextField(
+                    child: TextFormField(
+                      initialValue:
+                          ref.read(createBillFormProvider).percents[member.uid],
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
                       decoration: const InputDecoration(
@@ -401,7 +475,9 @@ class _MemberRow extends StatelessWidget {
                 if (selected && splitType == 'custom')
                   SizedBox(
                     width: 110,
-                    child: TextField(
+                    child: TextFormField(
+                      initialValue:
+                          ref.read(createBillFormProvider).amounts[member.uid],
                       keyboardType:
                           const TextInputType.numberWithOptions(decimal: true),
                       decoration: InputDecoration(
@@ -444,8 +520,10 @@ class _SplitAndSubmitSection extends ConsumerWidget {
           const _SplitTypeSection(),
           const SizedBox(height: 20),
         ],
-        // Optional, so it comes after everything the expense needs.
-        const _ReceiptSection(),
+        // Optional, so it comes after everything the expense needs. A photo
+        // is only added when an expense is created.
+        if (!ref.watch(createBillFormProvider.select((s) => s.isEditing)))
+          const _ReceiptSection(),
       ],
     );
   }
@@ -535,8 +613,9 @@ class _PaymentSection extends ConsumerWidget {
                 const SizedBox(width: 12),
                 SizedBox(
                   width: 135,
-                  child: TextField(
+                  child: TextFormField(
                     key: ValueKey('merchant-payment-${member.uid}'),
+                    initialValue: form.payments[member.uid],
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
                     decoration: InputDecoration(
@@ -665,7 +744,10 @@ class _SplitTypeSection extends StatelessWidget {
 }
 
 class _CreateButton extends StatelessWidget {
-  const _CreateButton();
+  const _CreateButton({this.editing = false});
+
+  /// Saving changes to an existing expense instead of creating a new one.
+  final bool editing;
 
   @override
   Widget build(BuildContext context) {
@@ -688,9 +770,10 @@ class _CreateButton extends StatelessWidget {
                   if (err == null) {
                     Navigator.of(context).pop();
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content:
-                              Text('Bill created — everyone was notified.')),
+                      SnackBar(
+                          content: Text(editing
+                              ? 'Changes saved — everyone was notified.'
+                              : 'Bill created — everyone was notified.')),
                     );
                   } else {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -704,10 +787,10 @@ class _CreateButton extends StatelessWidget {
                   height: 20,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.send),
-          label: const FittedBox(
+              : Icon(editing ? Icons.check_rounded : Icons.send),
+          label: FittedBox(
             fit: BoxFit.scaleDown,
-            child: Text('Create & notify everyone'),
+            child: Text(editing ? 'Save changes' : 'Create & notify everyone'),
           ),
         );
       },

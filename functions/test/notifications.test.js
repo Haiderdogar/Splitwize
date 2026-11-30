@@ -423,3 +423,79 @@ test('only a newly paid share notifies the creator; unrelated updates stay silen
   assert.equal(h.pushes.length, 1);
   assert.equal(h.reads.filter((read) => read.collection === 'groups').length, 1);
 });
+
+const changeNotice = (type, extra = {}) => ({ data: { data: () => ({
+  toUid: 'friend', fromUid: 'me', type, billId: 'b1',
+  title: 'Expense changed', body: 'Me changed "Lunch".', ...extra,
+}) } });
+
+const sharedBill = (extra = {}) => ({
+  createdBy: 'me', participantIds: ['me', 'friend'],
+  splits: [{ uid: 'friend', amount: 15, paid: false }], ...extra,
+});
+
+test('an expense update inbox entry is pushed to its recipient', async () => {
+  const h = harness(deadResponses, sharedBill());
+  await h.notifyBillChange(changeNotice('bill_updated'));
+  assert.equal(h.inbox.length, 0);
+  assert.equal(h.pushes.length, 1);
+  assert.equal(h.pushes[0].notification.title, 'Expense changed');
+  assert.equal(h.pushes[0].data.type, 'bill_updated');
+  assert.equal(h.pushes[0].data.billId, 'b1');
+  assert.equal(h.updates[0].uid, 'friend');
+});
+
+test('an expense deletion is pushed only once the bill is a tombstone', async () => {
+  const deleted = harness(deadResponses, sharedBill({ deleted: true }));
+  await deleted.notifyBillChange(changeNotice('bill_deleted'));
+  assert.equal(deleted.pushes.length, 1);
+  assert.equal(deleted.pushes[0].data.type, 'bill_deleted');
+
+  const stillThere = harness(deadResponses, sharedBill());
+  await stillThere.notifyBillChange(changeNotice('bill_deleted'));
+  assert.equal(stillThere.pushes.length, 0);
+});
+
+test('an update notice for a bill that was deleted since is not pushed', async () => {
+  const h = harness(deadResponses, sharedBill({ deleted: true }));
+  await h.notifyBillChange(changeNotice('bill_updated'));
+  assert.equal(h.pushes.length, 0);
+});
+
+test('a change notice is ignored unless the creator sent it to a participant', async () => {
+  const stranger = harness(deadResponses, sharedBill());
+  await stranger.notifyBillChange(changeNotice('bill_updated', { fromUid: 'mallory' }));
+  assert.equal(stranger.pushes.length, 0);
+
+  const outsider = harness(deadResponses, sharedBill());
+  await outsider.notifyBillChange(changeNotice('bill_updated', { toUid: 'outsider' }));
+  assert.equal(outsider.pushes.length, 0);
+
+  const noBill = harness(deadResponses, null);
+  await noBill.notifyBillChange(changeNotice('bill_updated'));
+  assert.equal(noBill.pushes.length, 0);
+
+  const noLink = harness(deadResponses, sharedBill());
+  await noLink.notifyBillChange(changeNotice('bill_updated', { billId: undefined }));
+  assert.equal(noLink.pushes.length, 0);
+});
+
+test('other notification types are not handled by the change trigger', async () => {
+  const h = harness(deadResponses, sharedBill());
+  for (const type of ['bill_created', 'bill_paid', 'reminder', 'group_invite']) {
+    await h.notifyBillChange(changeNotice(type));
+  }
+  assert.equal(h.pushes.length, 0);
+});
+
+test('settlements on a deleted expense notify no one', async () => {
+  const h = harness(deadResponses);
+  await h.notifyBillPaid({ params: { billId: 'b1' }, data: {
+    before: { data: () => ({ createdBy: 'me', title: 'Lunch', merchantPayments: { me: 30 },
+      paymentDebts: [{ id: 'f|me', debtorUid: 'f', creditorUid: 'me', amount: 15, settledAmount: 0 }] }) },
+    after: { data: () => ({ createdBy: 'me', title: 'Lunch', deleted: true, merchantPayments: { me: 30 },
+      paymentDebts: [{ id: 'f|me', debtorUid: 'f', creditorUid: 'me', amount: 15, settledAmount: 15 }] }) },
+  } });
+  assert.equal(h.inbox.length, 0);
+  assert.equal(h.pushes.length, 0);
+});

@@ -6,7 +6,9 @@ import 'package:uuid/uuid.dart';
 import '../models/models.dart';
 import '../services/firestore_service.dart';
 import '../services/secure_storage_service.dart';
+import '../utils/bill_edit_rules.dart';
 import '../utils/debt_simplifier.dart';
+import '../utils/money.dart';
 import '../utils/payment_ledger.dart';
 import '../utils/payment_reminder.dart';
 import 'local_database.dart';
@@ -355,6 +357,196 @@ class AppRepository {
       await db.enqueue('bill.receiptRemoved', {'billId': billId});
     }
     _mutated();
+  }
+
+  /// The editable parts of an expense, in the form they are sent to the server.
+  static const billEditFields = [
+    'title',
+    'subtotal',
+    'tipPercent',
+    'total',
+    'splitType',
+    'participantIds',
+    'splits',
+    'merchantPayments',
+    'paymentDebts',
+  ];
+
+  /// Deletes one of my expenses for everyone. Only the creator can; anyone
+  /// else's call is a no-op that returns false.
+  ///
+  /// The row disappears locally at once. If the expense had reached the
+  /// server it is marked deleted there instead of being removed — phones only
+  /// pull what changed, so a plain removal would never reach the others — and
+  /// the other participants are told. If it never synced, nobody else has seen
+  /// it, so its queued operations are simply discarded.
+  Future<bool> deleteBill(String billId) async {
+    final bill = await _storedBillById(billId);
+    if (bill == null || bill.createdBy != myUid) return false;
+    final neverSynced = await db.discardQueuedBillOps(billId);
+    final localPath = bill.receiptLocalPath;
+    if (localPath != null) {
+      try {
+        await File(localPath).delete();
+      } catch (_) {
+        // Already gone — nothing to clean up.
+      }
+    }
+    await db.deleteBill(billId);
+    if (!neverSynced) {
+      await db.enqueue('bill.delete', {'billId': billId});
+      await db.enqueueAll('notify', [
+        for (final uid in bill.participantIds)
+          if (uid != myUid)
+            {
+              'toUid': uid,
+              'title': 'Expense deleted',
+              'body': '${bill.createdByName} deleted "${bill.title}".',
+              'type': 'bill_deleted',
+              'billId': billId,
+              'fromUid': myUid,
+              'fromName': bill.createdByName,
+              'groupId': bill.groupId,
+              'groupName': bill.groupName,
+            },
+      ]);
+    }
+    _mutated();
+    return true;
+  }
+
+  /// Changes the details of one of my expenses. Only the creator can, and only
+  /// while nobody has recorded a payment against it (see
+  /// [billHasRecordedPayments]); otherwise this returns false and changes
+  /// nothing. The group and currency never change, and everyone already in the
+  /// expense has to stay in it (people can be added).
+  ///
+  /// Throws [ArgumentError] for invalid data, like [createBill]. Returns true
+  /// when the expense now has these details, including when nothing differed.
+  Future<bool> updateBill({
+    required String billId,
+    required String title,
+    required double subtotal,
+    required String splitType,
+    required List<BillSplit> splits,
+    required Map<String, double> merchantPayments,
+  }) async {
+    final bill = await _storedBillById(billId);
+    if (bill == null || bill.createdBy != myUid) return false;
+    if (billHasRecordedPayments(bill)) return false;
+
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) throw ArgumentError('Give the bill a title.');
+    final uids = splits.map((split) => split.uid).toSet();
+    if (uids.length != splits.length) {
+      throw ArgumentError('Duplicate expense participant.');
+    }
+    if (bill.splits.any((split) => !uids.contains(split.uid))) {
+      throw ArgumentError('Everyone already in the expense has to stay in it.');
+    }
+    if (merchantPayments.isEmpty) {
+      throw ArgumentError('Say who paid the bill.');
+    }
+    final total = (subtotal * 100).round() / 100;
+    final shareCents = splits.fold<int>(
+        0, (sum, split) => sum + (split.amount * 100).round());
+    if (shareCents != (total * 100).round()) {
+      throw ArgumentError('Split shares must equal the bill total.');
+    }
+    final participantIds = uids.toList();
+    if (!participantIds.contains(bill.createdBy)) {
+      participantIds.add(bill.createdBy);
+    }
+
+    final updated = bill.copyWith(
+      title: trimmed,
+      subtotal: total,
+      tipPercent: 0,
+      total: total,
+      splitType: splitType,
+      participantIds: participantIds,
+      splits: splits,
+      merchantPayments: merchantPayments,
+      paymentDebts: buildPaymentDebts(
+          splits: splits, merchantPayments: merchantPayments),
+      updatedAt: DateTime.now(),
+    );
+    if (sameBillDetails(bill, updated)) return true;
+
+    // Not synced yet: fold the edit into the queued create, so everyone first
+    // hears about the expense as it is now. Otherwise queue an update and
+    // tell the others what changed.
+    final foldedIntoCreate = await db.replaceQueuedBillCreate(
+        billId, updated.toMap());
+    await db.upsertBill(billId, updated.toMap(), syncState: 'pending');
+    if (!foldedIntoCreate) {
+      final map = updated.toMap();
+      await db.enqueue('bill.update', {
+        'billId': billId,
+        'fields': {for (final key in billEditFields) key: map[key]},
+      });
+      final currency = (await _withGroupCurrencies([updated])).single.currency;
+      final before = bill.participantIds.toSet();
+      await db.enqueueAll('notify', [
+        for (final split in splits)
+          if (split.uid != myUid)
+            {
+              'toUid': split.uid,
+              'title': before.contains(split.uid)
+                  ? 'Expense updated'
+                  : 'Added to an expense',
+              'body': before.contains(split.uid)
+                  ? '${bill.createdByName} updated "$trimmed" — your share '
+                      'is now ${formatMoney(split.amount, currency)}.'
+                  : '${bill.createdByName} added you to "$trimmed" — your '
+                      'share: ${formatMoney(split.amount, currency)}.',
+              'type': 'bill_updated',
+              'billId': billId,
+              'fromUid': myUid,
+              'fromName': bill.createdByName,
+              'groupId': bill.groupId,
+              'groupName': bill.groupName,
+            },
+      ]);
+    }
+    _mutated();
+    return true;
+  }
+
+  /// Renames one of my expenses. Allowed for the creator at any time, even
+  /// after payments are recorded, because a title changes no amount.
+  Future<bool> renameBill(String billId, String title) async {
+    final bill = await _storedBillById(billId);
+    final trimmed = title.trim();
+    if (bill == null || bill.createdBy != myUid || trimmed.isEmpty) {
+      return false;
+    }
+    if (trimmed == bill.title) return true;
+    final updated = bill.copyWith(title: trimmed, updatedAt: DateTime.now());
+    final foldedIntoCreate =
+        await db.replaceQueuedBillCreate(billId, updated.toMap());
+    await db.upsertBill(billId, updated.toMap(), syncState: 'pending');
+    if (!foldedIntoCreate) {
+      await db.enqueue('bill.rename', {'billId': billId, 'title': trimmed});
+      await db.enqueueAll('notify', [
+        for (final uid in bill.participantIds)
+          if (uid != myUid)
+            {
+              'toUid': uid,
+              'title': 'Expense renamed',
+              'body': '${bill.createdByName} renamed "${bill.title}" '
+                  'to "$trimmed".',
+              'type': 'bill_updated',
+              'billId': billId,
+              'fromUid': myUid,
+              'fromName': bill.createdByName,
+              'groupId': bill.groupId,
+              'groupName': bill.groupName,
+            },
+      ]);
+    }
+    _mutated();
+    return true;
   }
 
   /// Sets my default currency (Settings). Stored on my user

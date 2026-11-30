@@ -12,7 +12,11 @@ Widget? notificationDestination(
     return GroupRequestsScreen(initialGroupId: groupId);
   }
   if (type == 'friend_request') return const FriendRequestsScreen();
-  if (type == 'bill_created' || type == 'bill_paid' || type == 'reminder') {
+  if (type == 'bill_created' ||
+      type == 'bill_paid' ||
+      type == 'bill_updated' ||
+      type == 'bill_deleted' ||
+      type == 'reminder') {
     if (billId != null && billId.isNotEmpty) {
       return BillDetailScreen(billId: billId);
     }

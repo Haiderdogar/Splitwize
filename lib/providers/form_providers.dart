@@ -78,6 +78,14 @@ class CreateBillFormState {
   /// True while the camera/gallery picker or compression is running.
   final bool receiptBusy;
 
+  /// The expense being edited, or null when creating a new one.
+  final String? editingBillId;
+
+  /// People who are already in the expense being edited. They stay in it:
+  /// someone removed here would never be told, and their phone would keep
+  /// the old copy.
+  final Set<String> lockedUids;
+
   const CreateBillFormState({
     this.title = '',
     this.subtotal = '',
@@ -93,7 +101,11 @@ class CreateBillFormState {
     this.selectionInitializedFor,
     this.receiptPath,
     this.receiptBusy = false,
+    this.editingBillId,
+    this.lockedUids = const {},
   });
+
+  bool get isEditing => editingBillId != null;
 
   double get subtotalValue {
     final value = double.tryParse(subtotal.replaceAll(',', '.'));
@@ -140,9 +152,17 @@ class CreateBillFormState {
           selectionInitializedFor ?? this.selectionInitializedFor,
       receiptPath: clearReceipt ? null : (receiptPath ?? this.receiptPath),
       receiptBusy: receiptBusy ?? this.receiptBusy,
+      editingBillId: editingBillId,
+      lockedUids: lockedUids,
     );
   }
 }
+
+/// The text of a money amount as a person would type it: whole amounts
+/// without decimals, everything else with two.
+String _amountText(double value) => value == value.roundToDouble()
+    ? value.toStringAsFixed(0)
+    : value.toStringAsFixed(2);
 
 @riverpod
 class CreateBillForm extends _$CreateBillForm {
@@ -158,7 +178,8 @@ class CreateBillForm extends _$CreateBillForm {
   /// A new group starts with a fresh selection and empty share inputs,
   /// while the expense details and receipt are preserved.
   void setGroup(String? id) {
-    if (state.groupId == id) return;
+    // An existing expense stays in its group.
+    if (state.isEditing || state.groupId == id) return;
     state = CreateBillFormState(
       title: state.title,
       subtotal: state.subtotal,
@@ -176,6 +197,8 @@ class CreateBillForm extends _$CreateBillForm {
         uid == ref.read(currentUidProvider)) {
       return;
     }
+    // People already in an expense being edited cannot be taken out of it.
+    if (!selected && state.lockedUids.contains(uid)) return;
     final next = Set<String>.of(state.selected);
     if (selected) {
       next.add(uid);
@@ -197,7 +220,10 @@ class CreateBillForm extends _$CreateBillForm {
     final uid = ref.read(currentUidProvider);
     final next = selectAll
         ? members.map((m) => m.uid).toSet()
-        : members.where((m) => m.uid == uid).map((m) => m.uid).toSet();
+        : members
+            .where((m) => m.uid == uid || state.lockedUids.contains(m.uid))
+            .map((m) => m.uid)
+            .toSet();
     final remainingPayments = Map<String, String>.of(state.payments)
       ..removeWhere((key, value) => !next.contains(key));
     state = state.copyWith(
@@ -237,6 +263,39 @@ class CreateBillForm extends _$CreateBillForm {
   void setAmount(String uid, String v) {
     final next = Map<String, String>.of(state.amounts)..[uid] = v;
     state = state.copyWith(amounts: next);
+  }
+
+  /// Fills the form with an existing expense so it can be edited. Replaces
+  /// everything: the group and the people already in the expense are fixed,
+  /// the rest can change.
+  void loadFromBill(Bill bill) {
+    final single = bill.merchantPayments.length == 1;
+    state = CreateBillFormState(
+      title: bill.title,
+      subtotal: _amountText(bill.total),
+      groupId: bill.groupId,
+      selected: bill.splits.map((split) => split.uid).toSet(),
+      splitType: bill.splitType,
+      percents: {
+        for (final split in bill.splits)
+          if (split.percent != null) split.uid: _amountText(split.percent!),
+      },
+      amounts: {
+        for (final split in bill.splits) split.uid: _amountText(split.amount),
+      },
+      paymentMode: single ? 'single' : 'multiple',
+      payerUid: single ? bill.merchantPayments.keys.single : null,
+      payments: single
+          ? const {}
+          : {
+              for (final entry in bill.merchantPayments.entries)
+                entry.key: _amountText(entry.value),
+            },
+      // The selection is already known; don't reset it to just me.
+      selectionInitializedFor: bill.groupId,
+      editingBillId: bill.id,
+      lockedUids: bill.splits.map((split) => split.uid).toSet(),
+    );
   }
 
   /// Picks a receipt photo from the gallery or camera, compresses it
@@ -343,6 +402,11 @@ class CreateBillForm extends _$CreateBillForm {
     if (selectedMembers.length < 2 ||
         !selectedMembers.any((member) => member.uid == uid)) {
       return 'Select at least two group members, including yourself.';
+    }
+    if (draft.lockedUids
+        .any((lockedUid) => !selectedMembers.any((m) => m.uid == lockedUid))) {
+      return 'Someone in this expense is no longer in the group, so it cannot '
+          'be edited. Delete it and add it again instead.';
     }
 
     late final AppRepository repo;
@@ -482,6 +546,27 @@ class CreateBillForm extends _$CreateBillForm {
       }
     } else {
       return 'Choose how the bill was paid.';
+    }
+
+    final editingId = draft.editingBillId;
+    if (editingId != null) {
+      try {
+        final saved = await repo.updateBill(
+          billId: editingId,
+          title: draft.title,
+          subtotal: draft.subtotalValue,
+          splitType: draft.splitType,
+          splits: splits,
+          merchantPayments: merchantPayments,
+        );
+        if (!saved) {
+          return 'This expense can no longer be edited — a payment has been '
+              'recorded. You can still rename it.';
+        }
+        return null;
+      } catch (e) {
+        return 'Could not save changes: $e';
+      }
     }
 
     try {
