@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:splitwize/models/models.dart';
 import 'package:splitwize/providers/core_providers.dart';
-import 'package:splitwize/providers/data_providers.dart';
+import 'package:splitwize/providers/data_providers.dart' show billProvider;
 import 'package:splitwize/providers/form_providers.dart';
 import 'package:splitwize/screens/bill_detail_screen.dart';
 import 'package:splitwize/screens/create_bill_screen.dart';
