@@ -172,8 +172,9 @@ class _BillsTabState extends ConsumerState<BillsTab> {
                                 ),
                               ),
                             ),
-                          // Greeting and where you stand, per currency.
-                          HomeSummary(hasExpenses: bills.isNotEmpty),
+                          // No owed/owe totals here: groups use different
+                          // currencies and the app never adds them together.
+                          const HomeGreeting(),
                           ExpenseFilterBar(
                             total: bills.length,
                             settled: settledCount,

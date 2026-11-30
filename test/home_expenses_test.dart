@@ -11,7 +11,6 @@ import 'package:splitwize/screens/create_bill_screen.dart';
 import 'package:splitwize/theme.dart';
 import 'package:splitwize/widgets/bill_list_tile.dart';
 import 'package:splitwize/widgets/home_summary.dart';
-import 'package:splitwize/widgets/money_text.dart';
 
 import 'responsive_overflow_test.dart' as fixture;
 
@@ -191,7 +190,10 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('home totals keep every currency separate', (tester) async {
+  testWidgets('home shows no owed or owe totals, whatever the currencies',
+      (tester) async {
+    // Groups use different currencies and there are no exchange rates, so Home
+    // has no single figure to show. Balances live per friend and per group.
     await _pumpHome(tester, [
       _bill('dinner', 'Dinner with friends', date: DateTime(2026, 11, 12)),
     ], balances: const [
@@ -204,14 +206,6 @@ void main() {
           iOweThem: 0,
           openBills: 1),
       FriendBalance(
-          uid: 'f3',
-          displayName: 'Sara Khan',
-          currency: 'PKR',
-          net: 300,
-          owesMe: 500,
-          iOweThem: 200,
-          openBills: 2),
-      FriendBalance(
           uid: 'f2',
           displayName: 'Hamza Malik',
           currency: 'USD',
@@ -221,34 +215,13 @@ void main() {
           openBills: 1),
     ]);
 
-    Finder amount(String currency, double value) => find.descendant(
-        of: find.byKey(ValueKey('balance-totals-$currency')),
-        matching: find.byWidgetPredicate((widget) =>
-            widget is MoneyText &&
-            widget.currencyCode == currency &&
-            widget.value == value));
-
-    expect(find.byKey(const ValueKey('balance-totals-PKR')), findsOneWidget);
-    expect(find.byKey(const ValueKey('balance-totals-USD')), findsOneWidget);
-    // PKR sums only PKR balances, USD only USD, with no conversion between.
-    expect(amount('PKR', 1500), findsOneWidget);
-    expect(amount('PKR', 200), findsOneWidget);
-    expect(amount('USD', 0), findsOneWidget);
-    expect(amount('USD', 40), findsOneWidget);
-    expect(find.text('Owed to you'), findsNWidgets(2));
-    expect(find.text('You owe'), findsNWidgets(2));
-
-    // Each currency also says how many people are behind its numbers and what
-    // it nets to, still without touching the other currency.
-    Finder inside(String currency, String text) => find.descendant(
-        of: find.byKey(ValueKey('balance-totals-$currency')),
-        matching: find.text(text));
-    expect(inside('PKR', 'From 2 people'), findsOneWidget);
-    expect(inside('PKR', 'To 1 person'), findsOneWidget);
-    expect(inside('PKR', 'Net +${formatMoney(1300, 'PKR')}'), findsOneWidget);
-    expect(inside('USD', 'No one owes you'), findsOneWidget);
-    expect(inside('USD', 'To 1 person'), findsOneWidget);
-    expect(inside('USD', 'Net \u2212${formatMoney(40, 'USD')}'), findsOneWidget);
+    expect(find.text('Owed to you'), findsNothing);
+    expect(find.text('You owe'), findsNothing);
+    expect(find.textContaining('Net '), findsNothing);
+    expect(find.byKey(const ValueKey('balance-totals-PKR')), findsNothing);
+    expect(find.byKey(const ValueKey('balance-totals-USD')), findsNothing);
+    // The expenses themselves still say what each one means for you.
+    expect(find.byType(BillListTile), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -279,22 +252,10 @@ void main() {
     expect(greetingFor(DateTime(2026, 11, 26, 2)), 'Hello');
   });
 
-  testWidgets('home shows no totals when nothing is outstanding',
-      (tester) async {
-    await _pumpHome(tester, [
-      _bill('dinner', 'Dinner with friends',
-          date: DateTime(2026, 11, 12), settled: true),
-    ]);
-    expect(find.text('Owed to you'), findsNothing);
-    expect(find.text('You owe'), findsNothing);
-    // With expenses on record, an empty balance says so instead of vanishing.
-    expect(find.text('Nothing outstanding'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('a new account sees the greeting but no balance card',
+  testWidgets('a new account sees the greeting and the first-split prompt',
       (tester) async {
     await _pumpHome(tester, []);
+    expect(find.textContaining(', Ali'), findsOneWidget);
     expect(find.text('Nothing outstanding'), findsNothing);
     expect(find.text('Owed to you'), findsNothing);
     expect(find.text('Your first split starts here'), findsOneWidget);
