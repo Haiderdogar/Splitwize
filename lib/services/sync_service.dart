@@ -75,6 +75,7 @@ class SyncService {
   Future<void>? _connectionRefresh;
   bool _queued = false;
   bool _disposed = false;
+  bool _queueRewritten = false;
   StreamSubscription? _connectivitySub;
   bool _started = false;
 
@@ -287,6 +288,12 @@ class SyncService {
             }
           } else if (type == 'group.create') {
             await db.markGroupSynced((payload['group'] as Map)['id'] as String);
+          }
+          if (_queueRewritten) {
+            // The op just dropped other queued ops; the rest of this batch was
+            // read before that, so read the queue again instead of sending it.
+            _queueRewritten = false;
+            break;
           }
         } catch (error) {
           if (_disposed) return;
@@ -505,9 +512,12 @@ class SyncService {
   /// happened. Queued settlements stay: they are real payments.
   Future<void> _restoreBillFromServer(String billId) async {
     final db = repository.db;
-    await db.discardQueuedBillEdits(billId);
+    // Read the server's copy first: if that fails the refused edit stays
+    // queued and this runs again on the next sync.
     final server = await remote.fetchBill(billId);
     if (_disposed) return;
+    await db.discardQueuedBillEdits(billId);
+    _queueRewritten = true;
     if (server == null || server.deleted) {
       await db.deleteBill(billId);
     } else {
