@@ -11,6 +11,7 @@ import '../widgets/home_expense_controls.dart';
 import '../widgets/home_summary.dart';
 import '../widgets/state_widgets.dart';
 import '../widgets/studio_ui.dart';
+import 'quick_split_screen.dart';
 import 'create_bill_screen.dart';
 
 export '../utils/money.dart';
@@ -175,6 +176,12 @@ class _BillsTabState extends ConsumerState<BillsTab> {
                           // No owed/owe totals here: groups use different
                           // currencies and the app never adds them together.
                           const HomeGreeting(),
+                          if (!_showSearch)
+                            QuickSplitTile(
+                              onTap: () => openQuickSplit(context,
+                                  currency: ref.read(currentAppUserProvider)
+                                      .value?.currencyCode ?? 'PKR'),
+                            ),
                           ExpenseFilterBar(
                             total: bills.length,
                             settled: settledCount,

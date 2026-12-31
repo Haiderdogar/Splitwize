@@ -8,6 +8,7 @@ import '../providers/sign_in_motion_provider.dart';
 import '../theme.dart';
 import '../widgets/sign_in_art.dart';
 import '../widgets/studio_ui.dart';
+import 'quick_split_screen.dart';
 
 /// A welcoming, native 3D introduction to the existing Google sign-in flow.
 class SignInScreen extends StatelessWidget {
@@ -219,6 +220,20 @@ class _SignInContent extends StatelessWidget {
           reduceMotion: reduceMotion,
           start: .36,
           child: _GoogleSignInButton(reduceMotion: reduceMotion),
+        ),
+        const SizedBox(height: 10),
+        _Reveal(
+          reduceMotion: reduceMotion,
+          start: .4,
+          child: Consumer(builder: (context, ref, _) {
+            return OutlinedButton.icon(
+              onPressed: ref.watch(signInProvider)
+                  ? null
+                  : () => openQuickSplit(context),
+              icon: const Icon(Icons.pie_chart_outline_rounded),
+              label: const Text('Split without signing in'),
+            );
+          }),
         ),
         const SizedBox(height: 16),
         _Reveal(
