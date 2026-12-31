@@ -114,8 +114,12 @@ class _QuickSplitScreenState extends State<QuickSplitScreen> {
         }
         _names.add('Guest $number');
       } else {
-        _names.removeLast();
-        if (_payer >= _names.length) _payer = 0;
+        // Keep the payer stable even when the last slot paid the bill.
+        final index = _payer == _names.length - 1
+            ? _names.length - 2
+            : _names.length - 1;
+        _names.removeAt(index);
+        if (index < _payer) _payer--;
       }
     });
   }
@@ -304,7 +308,7 @@ class _QuickSplitScreenState extends State<QuickSplitScreen> {
                         color: scheme.surfaceContainer,
                         child: Row(mainAxisSize: MainAxisSize.min, children: [
                           IconButton(
-                            tooltip: 'Remove last person',
+                            tooltip: 'Remove last non-paying guest',
                             onPressed: _names.length == 2 ? null : () => _resize(-1),
                             icon: const Icon(Icons.remove_rounded),
                           ),
@@ -342,9 +346,9 @@ class _QuickSplitScreenState extends State<QuickSplitScreen> {
                   if (split != null && split.total % _names.length != 0)
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
-                      child: Text('The first ${split.total % _names.length} '
-                          'in the list get an extra ${_money.code} ${_money.format(1)} '
-                          'in their share so the total matches exactly.',
+                      child: Text('Rounding adds ${_money.code} ${_money.format(1)} '
+                          'to each of the first ${split.total % _names.length} '
+                          'shares in the list.',
                           style: theme.textTheme.bodySmall),
                     ),
                   const SizedBox(height: 16),
@@ -484,10 +488,12 @@ class _AmountCard extends StatelessWidget {
                 ],
               );
               final wheel = SplitWheel(people: count, payer: payer, size: 87);
-              if (compact) return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [label, Center(child: wheel)],
-              );
+              if (compact) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [label, Center(child: wheel)],
+                );
+              }
               return Row(children: [
                 Expanded(child: label),
                 const SizedBox(width: 8),
