@@ -9,6 +9,7 @@ import '../providers/onboarding_motion_provider.dart';
 import '../theme.dart';
 import '../widgets/onboarding_art.dart';
 import '../widgets/studio_ui.dart';
+import 'quick_split_screen.dart';
 
 /// One-time onboarding with native, layered 3D illustrations.
 /// Auto-disposed providers own the flow and animation lifetimes.
@@ -149,6 +150,11 @@ class _Header extends StatelessWidget {
                       fontSize: 20,
                       fontWeight: FontWeight.w800,
                       letterSpacing: -.8)),
+            ),
+            IconButton(
+              onPressed: () => openQuickSplit(context),
+              tooltip: 'Quick split',
+              icon: const Icon(Icons.pie_chart_outline_rounded),
             ),
             if (page < _pages.length - 1)
               TextButton(

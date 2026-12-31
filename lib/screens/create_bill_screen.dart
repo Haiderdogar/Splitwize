@@ -15,6 +15,7 @@ import '../utils/current_user_identity.dart';
 import '../widgets/split_bar.dart';
 import '../widgets/state_widgets.dart';
 import 'bills_tab.dart' show currencySymbol, formatMoney;
+import 'split_wheel.dart';
 
 /// Add a group expense with selected members and equal/percentage/custom shares,
 /// or — given [editBill] — change one that has no payments recorded yet.
@@ -645,6 +646,55 @@ class _PaymentSection extends ConsumerWidget {
   }
 }
 
+/// The stored group ledger uses whole cents. Show the exact remainder
+/// instead of promising everyone a rounded average that cannot add up.
+class EqualSharePreview extends StatelessWidget {
+  const EqualSharePreview({
+    super.key,
+    required this.people,
+    required this.total,
+    required this.currency,
+  }) : assert(people >= 2);
+
+  final int people;
+  final double total;
+  final String currency;
+
+  @override
+  Widget build(BuildContext context) {
+    final cents = total > 0 ? (total * 100).round() : 0;
+    final base = cents ~/ people;
+    final extra = cents % people;
+    final low = formatMoney(base / 100, currency);
+    final label = extra == 0
+        ? '$low each'
+        : '$extra × ${formatMoney((base + 1) / 100, currency)}\n'
+            '${people - extra} × $low';
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(children: [
+          if (people <= 20 && MediaQuery.textScalerOf(context).scale(14) < 21)
+            Padding(
+              padding: const EdgeInsets.only(right: 14),
+              child: SplitWheel(people: people, payer: -1, size: 60),
+            ),
+          Expanded(child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Equal shares · $people people',
+                  style: theme.textTheme.bodySmall),
+              const SizedBox(height: 4),
+              Text(label, style: theme.textTheme.titleMedium),
+            ],
+          )),
+        ]),
+      ),
+    );
+  }
+}
+
 class _SplitTypeSection extends StatelessWidget {
   const _SplitTypeSection();
 
@@ -698,14 +748,10 @@ class _SplitTypeSection extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             if (splitType == 'equal' && selectedCount >= 2)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    'Each of the $selectedCount selected pays ${formatMoney(total / selectedCount, currency)}',
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
+              EqualSharePreview(
+                people: selectedCount,
+                total: total,
+                currency: currency,
               ),
             // Live split preview: the motif bar, updating as shares
             // are typed, plus what's left to allocate for percentage

@@ -85,9 +85,9 @@ class HomeShell extends ConsumerWidget {
                 ),
               ),
               VerticalDivider(width: 1, color: scheme.outlineVariant),
-              Expanded(child: IndexedStack(index: selected, children: _tabs)),
+              Expanded(child: _TabBody(selected: selected)),
             ])
-          : IndexedStack(index: selected, children: _tabs),
+          : _TabBody(selected: selected),
       bottomNavigationBar: wide
           ? null
           : DecoratedBox(
@@ -123,4 +123,61 @@ class HomeShell extends ConsumerWidget {
         label: Text('$pending'),
         child: Icon(icon),
       );
+}
+
+
+/// Keep scroll positions, selection and form state across destination changes.
+/// Only the visible tab ticks. A tab change never duplicates a screen.
+class _TabBody extends StatefulWidget {
+  const _TabBody({required this.selected});
+  final int selected;
+
+  @override
+  State<_TabBody> createState() => _TabBodyState();
+}
+
+class _TabBodyState extends State<_TabBody> with SingleTickerProviderStateMixin {
+  late final _motion = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 240),
+    value: 1,
+  );
+
+  @override
+  void didUpdateWidget(_TabBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.selected != oldWidget.selected) {
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _motion.value = 1;
+      } else {
+        _motion.forward(from: 0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _motion.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final curve = _motion.drive(CurveTween(curve: Curves.easeOutCubic));
+    return FadeTransition(
+      opacity: Tween(begin: .62, end: 1.0).animate(curve),
+      child: SlideTransition(
+        position: Tween(begin: const Offset(0, .014), end: Offset.zero)
+            .animate(curve),
+        child: IndexedStack(
+          index: widget.selected,
+          children: [
+            for (var i = 0; i < HomeShell._tabs.length; i++)
+              TickerMode(
+                  enabled: widget.selected == i, child: HomeShell._tabs[i]),
+          ],
+        ),
+      ),
+    );
+  }
 }
